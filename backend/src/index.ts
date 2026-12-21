@@ -4,21 +4,39 @@ import { env } from './config/env.js';
 import { ragService } from './services/rag.service.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { logger } from './utils/logger.js';
+import authRoutes from './routes/auth.routes.js';
 import chatRoutes from './routes/chat.routes.js';
 import problemRoutes from './routes/problem.routes.js';
 import runRoutes from './routes/run.routes.js';
+import submissionRoutes from './routes/submission.routes.js';
 import userRoutes from './routes/user.routes.js';
 
 const app = express();
 
 // ---- Middleware ----
 app.use(cors({
-  origin: env.CORS_ORIGIN,
+  origin: true,
   credentials: true,
 }));
 app.use(express.json({ limit: '10mb' }));
 
-// ---- Health Check ----
+// ---- Home & Health Check ----
+app.get('/', (_req, res) => {
+  res.json({
+    name: 'Deebug Chatbot API',
+    status: 'online',
+    health: '/health',
+    endpoints: {
+      auth: '/api/auth',
+      chat: '/api/chat',
+      problems: '/api/problems',
+      run: '/api/run',
+      submissions: '/api/submissions',
+      user: '/api/user',
+    },
+  });
+});
+
 app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
@@ -28,9 +46,11 @@ app.get('/health', (_req, res) => {
 });
 
 // ---- API Routes ----
+app.use('/api/auth', authRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/problems', problemRoutes);
 app.use('/api/run', runRoutes);
+app.use('/api/submissions', submissionRoutes);
 app.use('/api/user', userRoutes);
 
 // ---- Error Handler ----

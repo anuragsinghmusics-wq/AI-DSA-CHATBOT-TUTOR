@@ -6,8 +6,9 @@ import { ChatPanel } from '@/components/chat/ChatPanel';
 import { ProblemView } from '@/components/problem/ProblemView';
 import { CodeEditor, getStarterCode } from '@/components/problem/CodeEditor';
 import { LearnerProfileModal } from '@/components/profile/LearnerProfileModal';
+import { AuthNavButton } from '@/components/layout/AuthNavButton';
 import { getProblems, getProblemById, getUserProfile } from '@/lib/api';
-import type { ProblemContext, ProblemListItem, UserProfile, UserMemory } from '@/types';
+import type { ProblemContext, ProblemListItem, UserProfile, UserMemory, Submission } from '@/types';
 import {
   Code2,
   ChevronDown,
@@ -40,6 +41,7 @@ export function AppLayout() {
   
   const [userCode, setUserCode] = useState('// Write your solution here...\n');
   const [language, setLanguage] = useState('cpp');
+  const [submissionsRefreshKey, setSubmissionsRefreshKey] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -177,6 +179,25 @@ export function AppLayout() {
       document.body.style.userSelect = '';
     };
   }, [isDragging]);
+
+  const handleSubmissionComplete = (submission: Submission) => {
+    setSubmissionsRefreshKey((prev) => prev + 1);
+    if (submission.status === 'ACCEPTED' && typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('deebug_progress');
+        const store = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+        store[submission.problemId] = 'solved';
+        window.localStorage.setItem('deebug_progress', JSON.stringify(store));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  const handleLoadSubmissionCode = (code: string, lang: string) => {
+    setLanguage(lang);
+    setUserCode(code);
+  };
 
   const difficultyColor: Record<string, string> = {
     EASY:   'text-emerald-700 bg-emerald-50 border-emerald-200',
@@ -325,6 +346,7 @@ export function AppLayout() {
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-50 text-brand-700 text-[11px] font-semibold border border-orange-200/80">
             <Sparkles className="w-3 h-3 text-brand-600" /> Gemini 2.5 Flash
           </div>
+          <AuthNavButton />
         </div>
       </nav>
 
@@ -337,7 +359,11 @@ export function AppLayout() {
               <Loader2 className="w-7 h-7 animate-spin text-brand-500" />
             </div>
           ) : selectedProblem ? (
-            <ProblemView problem={selectedProblem} />
+            <ProblemView
+              problem={selectedProblem}
+              submissionsRefreshKey={submissionsRefreshKey}
+              onLoadSubmissionCode={handleLoadSubmissionCode}
+            />
           ) : (
             <div className="h-full flex items-center justify-center text-gray-300 bg-white">
               <BookOpen className="w-8 h-8 opacity-40" />
@@ -368,8 +394,13 @@ export function AppLayout() {
                 setUserCode(getStarterCode(selectedProblem.codeSnippets, lang));
               }
             }}
+            problemId={selectedProblem?.id}
+            problemTitle={selectedProblem?.title}
+            difficulty={selectedProblem?.difficulty}
+            examples={selectedProblem?.examples}
             codeSnippets={selectedProblem?.codeSnippets}
             exampleTestcases={selectedProblem?.exampleTestcases}
+            onSubmissionComplete={handleSubmissionComplete}
           />
         </div>
 

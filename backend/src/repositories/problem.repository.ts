@@ -6,6 +6,67 @@ import type { ProblemContext, ProblemExample } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { getCompaniesForProblem } from '../data/companyData.js';
 
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#(\d+);/g, (_m, code) => String.fromCharCode(Number(code)));
+}
+
+function stripTagsAndDecode(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]*>?/gm, '')).trim();
+}
+
+/**
+ * Extracts examples from both LeetCode HTML formats:
+ * 1. Newer `<div class="example-block">...</div>`
+ * 2. Legacy `<pre>...</pre>`
+ */
+export function parseExamplesFromHtml(html: string): ProblemExample[] {
+  if (!html) return [];
+  const examples: ProblemExample[] = [];
+
+  const extractFromBlock = (rawBlock: string): ProblemExample | null => {
+    const inner = stripTagsAndDecode(rawBlock);
+    const inputMatch = inner.match(/Input:\s*([\s\S]*?)(?=\n*\s*Output:)/i);
+    const outputMatch = inner.match(/Output:\s*([\s\S]*?)(?=\n*\s*Explanation:|$)/i);
+    const explanationMatch = inner.match(/Explanation:\s*([\s\S]*)$/i);
+
+    if (!inputMatch && !outputMatch) return null;
+    return {
+      input: inputMatch ? inputMatch[1].trim() : '',
+      output: outputMatch ? outputMatch[1].trim() : '',
+      explanation: explanationMatch ? explanationMatch[1].trim() : '',
+    };
+  };
+
+  // Format 1: Newer LeetCode <div class="example-block">
+  const divBlocks = html.match(/<div\s+class="example-block"[^>]*>([\s\S]*?)<\/div>/gi);
+  if (divBlocks && divBlocks.length > 0) {
+    for (const block of divBlocks) {
+      const parsed = extractFromBlock(block);
+      if (parsed) examples.push(parsed);
+    }
+  }
+
+  // Format 2: Legacy LeetCode <pre> blocks (fallback when no example-block matched)
+  if (examples.length === 0) {
+    const preBlocks = html.match(/<pre>([\s\S]*?)<\/pre>/gi);
+    if (preBlocks) {
+      for (const pre of preBlocks) {
+        const parsed = extractFromBlock(pre);
+        if (parsed) examples.push(parsed);
+      }
+    }
+  }
+
+  return examples;
+}
+
 /**
  * Generates a consistent URL-safe ID from a title
  */
@@ -130,6 +191,16 @@ export class ProblemRepository {
         p.exampleTestcases = cached.exampleTestcases;
         p.codeSnippets     = cached.codeSnippets;
         p._fetchedGraphQL  = true;
+
+        // Re-extract examples for older cached entries missing example-block parsing
+        if ((!p.examples || p.examples.length === 0) && p.description && /Output:/i.test(p.description)) {
+          const reparsed = parseExamplesFromHtml(p.description);
+          if (reparsed.length > 0) {
+            p.examples = reparsed;
+            cached.examples = reparsed;
+            saveCache(this.graphqlCache);
+          }
+        }
       } else {
         // ── Not cached — fetch from LeetCode GraphQL API ─────────────────────
         try {
@@ -171,25 +242,8 @@ export class ProblemRepository {
                 }
               }
 
-              // Extract examples from HTML <pre> tags
-              p.examples = [];
-              const preBlocks = html.match(/<pre>([\s\S]*?)<\/pre>/gi);
-              if (preBlocks) {
-                for (const pre of preBlocks) {
-                  const inner = pre.replace(/<[^>]*>?/gm, '');
-                  const inputMatch = inner.match(/Input:\s*(.*?)(?=\n*Output:)/is);
-                  const outputMatch = inner.match(/Output:\s*(.*?)(?=\n*Explanation:|$)/is);
-                  const explanationMatch = inner.match(/Explanation:\s*(.*)$/is);
-
-                  if (inputMatch || outputMatch) {
-                    p.examples.push({
-                      input: inputMatch ? inputMatch[1].trim() : '',
-                      output: outputMatch ? outputMatch[1].trim() : '',
-                      explanation: explanationMatch ? explanationMatch[1].trim() : ''
-                    });
-                  }
-                }
-              }
+              // Extract examples from HTML (supports both example-block and pre formats)
+              p.examples = parseExamplesFromHtml(html);
             }
             if (question?.exampleTestcases) {
               p.exampleTestcases = question.exampleTestcases;

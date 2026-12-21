@@ -15,16 +15,20 @@ import {
   FileText,
   StickyNote,
   Building2,
+  History,
 } from 'lucide-react';
 import { NotepadView } from './NotepadView';
+import { SubmissionsView } from './SubmissionsView';
 import { problemHasNote } from '@/hooks/useNotepad';
 import { COMPANY_MAP } from '@/lib/companyData';
 
 interface ProblemViewProps {
   problem: ProblemContext;
+  submissionsRefreshKey?: number;
+  onLoadSubmissionCode?: (code: string, language: string) => void;
 }
 
-type Tab = 'description' | 'constraints' | 'examples' | 'notes';
+type Tab = 'description' | 'constraints' | 'examples' | 'notes' | 'submissions';
 
 const difficultyConfig = {
   EASY: {
@@ -55,13 +59,18 @@ const tabs: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
   { id: 'constraints', label: 'Constraints', icon: <ListChecks className="w-3.5 h-3.5" /> },
   { id: 'examples', label: 'Examples', icon: <FlaskConical className="w-3.5 h-3.5" /> },
   { id: 'notes', label: 'Notes', icon: <StickyNote className="w-3.5 h-3.5" /> },
+  { id: 'submissions', label: 'Submissions', icon: <History className="w-3.5 h-3.5" /> },
 ];
 
 /**
  * Problem view panel — displays the full problem with title, difficulty badge,
  * description, constraints, and examples in a clean tabbed layout with pure white background.
  */
-export function ProblemView({ problem }: ProblemViewProps) {
+export function ProblemView({
+  problem,
+  submissionsRefreshKey = 0,
+  onLoadSubmissionCode,
+}: ProblemViewProps) {
   const [activeTab, setActiveTab] = useState<Tab>('description');
   const [hasExistingNote, setHasExistingNote] = useState(false);
   const [showTopics, setShowTopics] = useState(false);
@@ -257,7 +266,7 @@ export function ProblemView({ problem }: ProblemViewProps) {
       </div>
 
       {/* Tab Content */}
-      {activeTab !== 'notes' && (
+      {activeTab !== 'notes' && activeTab !== 'submissions' && (
         <div className="flex-1 overflow-y-auto scrollbar-thin bg-white">
           {/* Description Tab */}
           {activeTab === 'description' && (
@@ -369,6 +378,17 @@ export function ProblemView({ problem }: ProblemViewProps) {
           <NotepadView
             problemId={problem.id}
             problemTitle={problem.title}
+          />
+        </div>
+      )}
+
+      {/* Submissions Tab */}
+      {activeTab === 'submissions' && (
+        <div className="flex-1 overflow-y-auto scrollbar-thin bg-white">
+          <SubmissionsView
+            problemId={problem.id}
+            refreshKey={submissionsRefreshKey}
+            onLoadCode={onLoadSubmissionCode}
           />
         </div>
       )}

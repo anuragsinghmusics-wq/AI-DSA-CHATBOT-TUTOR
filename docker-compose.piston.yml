@@ -1,0 +1,38 @@
+services:
+  piston:
+    image: ghcr.io/engineer-man/piston
+    container_name: deebug_piston_api
+    restart: unless-stopped
+    privileged: true
+    ports:
+      - "127.0.0.1:2000:2000"
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        CGROUP_FS="/sys/fs/cgroup"
+        if [ -e "$$CGROUP_FS/cgroup.subtree_control" ] && [ ! -d "$$CGROUP_FS/isolate" ]; then
+          mkdir -p "$$CGROUP_FS/isolate"
+          echo 1 > "$$CGROUP_FS/isolate/cgroup.procs"
+          echo '+cpuset +cpu +io +memory +pids' > "$$CGROUP_FS/cgroup.subtree_control"
+          mkdir -p "$$CGROUP_FS/isolate/init"
+          echo 1 > "$$CGROUP_FS/isolate/init/cgroup.procs"
+          echo '+cpuset +memory' > "$$CGROUP_FS/isolate/cgroup.subtree_control"
+          echo "Initialized cgroup"
+        fi
+        chown piston:piston /piston
+        mkdir -p /piston/jobs && chown piston:piston /piston/jobs
+        exec su -- piston -c 'ulimit -n 65536 && node /piston_api/src'
+    environment:
+      - PISTON_DISABLE_NETWORKING=true
+      - PISTON_OUTPUT_MAX_SIZE=65536
+      - PISTON_COMPILE_TIMEOUT=60000
+      - PISTON_COMPILE_CPU_TIME=60000
+      - PISTON_RUN_TIMEOUT=30000
+      - PISTON_RUN_CPU_TIME=30000
+      - PISTON_MAX_PROCESS_COUNT=64
+    volumes:
+      - "${PISTON_PACKAGES_PATH:-C:/Users/harsh/OneDrive/Desktop/reactJS/02-folder/piston/data/piston/packages}:/piston/packages"
+    tmpfs:
+      - /tmp:exec
