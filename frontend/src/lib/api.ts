@@ -7,9 +7,15 @@ import type {
   UserProfile,
   UserMemory,
   MemoryCategory,
+  ProblemExample,
+  ExecutionResponse,
+  RuntimeInfo,
+  Submission,
+  SubmissionStats,
+  AuthUser,
 } from '@/types';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://deebug-chatbot.embarko.app/api';
 
 /**
  * API client for communicating with the Deebug Chatbot backend.
@@ -189,17 +195,52 @@ export async function getProblemById(id: string): Promise<ProblemContext> {
 }
 
 /**
- * Run code via the Piston execution engine.
+ * Check installed runtimes in the local Docker Piston execution engine.
  */
-export async function runCode(
-  code: string,
-  language: string,
-  stdin?: string
-): Promise<{ stdout: string; stderr: string; exitCode: number; language: string }> {
+export async function getRuntimes(): Promise<{
+  available: boolean;
+  runtimes: RuntimeInfo[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/run/runtimes`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        available: false,
+        runtimes: [],
+        error: data.error || `Piston unavailable (HTTP ${res.status})`,
+      };
+    }
+    return {
+      available: Boolean(data.available),
+      runtimes: Array.isArray(data.runtimes) ? data.runtimes : [],
+    };
+  } catch (err) {
+    return {
+      available: false,
+      runtimes: [],
+      error: err instanceof Error ? err.message : 'Backend unreachable',
+    };
+  }
+}
+
+/**
+ * Compile and run code via the local Docker Piston execution engine (ephemeral).
+ */
+export async function runCode(params: {
+  code: string;
+  language: string;
+  stdin?: string;
+  problemId?: string;
+  forceRaw?: boolean;
+  examples?: ProblemExample[];
+  codeSnippets?: Record<string, string>;
+}): Promise<ExecutionResponse> {
   const res = await fetch(`${API_BASE}/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code, language, stdin: stdin || '' }),
+    body: JSON.stringify(params),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Run failed' }));
@@ -209,10 +250,76 @@ export async function runCode(
 }
 
 /**
+ * Compile, execute against test cases, and persist submission in SQLite.
+ */
+export async function submitCode(params: {
+  problemId: string;
+  problemTitle?: string;
+  difficulty?: string;
+  code: string;
+  language: string;
+  stdin?: string;
+  forceRaw?: boolean;
+  examples?: ProblemExample[];
+  codeSnippets?: Record<string, string>;
+}): Promise<{ submission: Submission; execution: ExecutionResponse }> {
+  const res = await fetch(`${API_BASE}/submissions`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = await res.json().catch(() => ({ error: 'Submission failed' }));
+  if (!res.ok) {
+    throw new Error(json.error || `HTTP ${res.status}`);
+  }
+  return json.data;
+}
+
+/**
+ * Fetch saved submissions (optionally filtered by problemId).
+ */
+export async function getSubmissions(problemId?: string, limit = 30): Promise<Submission[]> {
+  const qs = new URLSearchParams();
+  if (problemId) qs.set('problemId', problemId);
+  qs.set('limit', String(limit));
+  const res = await fetch(`${API_BASE}/submissions?${qs.toString()}`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new Error('Failed to fetch submissions');
+  const json = await res.json();
+  return json.data || [];
+}
+
+/**
+ * Fetch aggregate submission stats.
+ */
+export async function getSubmissionStats(): Promise<SubmissionStats> {
+  const res = await fetch(`${API_BASE}/submissions/stats`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new Error('Failed to fetch submission stats');
+  const json = await res.json();
+  return json.data;
+}
+
+/**
+ * Fetch a single submission by ID.
+ */
+export async function getSubmissionById(id: string): Promise<Submission> {
+  const res = await fetch(`${API_BASE}/submissions/${id}`);
+  if (!res.ok) throw new Error('Failed to fetch submission');
+  const json = await res.json();
+  return json.data;
+}
+
+/**
  * Get the current learner profile and long-term memories.
  */
 export async function getUserProfile(): Promise<LearnerProfileData> {
-  const res = await fetch(`${API_BASE}/user/profile`);
+  const res = await fetch(`${API_BASE}/user/profile`, {
+    credentials: 'include',
+  });
   if (!res.ok) throw new Error('Failed to fetch user profile');
   const json = await res.json();
   return json.data;
@@ -266,7 +373,76 @@ export async function deleteUserMemory(id: string): Promise<void> {
 export async function clearUserMemories(): Promise<void> {
   const res = await fetch(`${API_BASE}/user/memories`, {
     method: 'DELETE',
+    credentials: 'include',
   });
   if (!res.ok) throw new Error('Failed to clear memories');
+}
+
+// ---------- Authentication ----------
+
+export async function getAuthMe(): Promise<AuthUser | null> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/me`, {
+      credentials: 'include',
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json.data?.user || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loginUser(params: {
+  email: string;
+  password: string;
+  rememberMe?: boolean;
+}): Promise<AuthUser> {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = await res.json().catch(() => ({ error: 'Sign in failed' }));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json.data.user;
+}
+
+export async function registerUser(params: {
+  name: string;
+  email: string;
+  password: string;
+  preferredLanguage?: string;
+  rememberMe?: boolean;
+}): Promise<AuthUser> {
+  const res = await fetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const json = await res.json().catch(() => ({ error: 'Registration failed' }));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json.data.user;
+}
+
+export async function demoLoginUser(rememberMe = true): Promise<AuthUser> {
+  const res = await fetch(`${API_BASE}/auth/demo`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rememberMe }),
+  });
+  const json = await res.json().catch(() => ({ error: 'Demo sign in failed' }));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json.data.user;
+}
+
+export async function logoutUser(): Promise<void> {
+  await fetch(`${API_BASE}/auth/logout`, {
+    method: 'POST',
+    credentials: 'include',
+  }).catch(() => {});
 }
 

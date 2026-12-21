@@ -11,17 +11,33 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  name      String
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id           String   @id @default(uuid())
+  email        String   @unique
+  name         String
+  passwordHash String?  @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
 
-  sessions ChatSession[]
-  profile  UserProfile?
-  memories UserMemory[]
+  sessions     ChatSession[]
+  authSessions AuthSession[]
+  profile      UserProfile?
+  memories     UserMemory[]
+  submissions  Submission[]
 
   @@map("users")
+}
+
+model AuthSession {
+  id        String   @id @default(uuid())
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("auth_sessions")
 }
 
 model UserProfile {
@@ -112,4 +128,36 @@ model Feedback {
   message ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   @@map("feedback")
+}
+
+model Submission {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  problemId       String   @map("problem_id")
+  problemTitle    String   @map("problem_title")
+  difficulty      String
+  language        String
+  runtimeVersion  String?  @map("runtime_version")
+  code            String
+  status          String   // ACCEPTED, WRONG_ANSWER, COMPILE_ERROR, RUNTIME_ERROR, TIME_LIMIT_EXCEEDED, MEMORY_LIMIT_EXCEEDED, OUTPUT_LIMIT_EXCEEDED, INTERNAL_ERROR
+  mode            String   @default("harness") // harness | raw
+  passedTests     Int      @default(0) @map("passed_tests")
+  totalTests      Int      @default(0) @map("total_tests")
+  runtimeMs       Int?     @map("runtime_ms")
+  wallTimeMs      Int?     @map("wall_time_ms")
+  memoryKb        Int?     @map("memory_kb")
+  compileOutput   String?  @map("compile_output")
+  stdout          String?
+  stderr          String?
+  failedTestInput String?  @map("failed_test_input")
+  failedExpected  String?  @map("failed_expected")
+  failedActual    String?  @map("failed_actual")
+  testResultsJson String?  @map("test_results_json")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, problemId, createdAt])
+  @@index([userId, createdAt])
+  @@map("submissions")
 }

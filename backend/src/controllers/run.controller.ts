@@ -1,77 +1,80 @@
 import { Request, Response } from 'express';
+import { executionService } from '../services/execution.service.js';
+import {
+  pistonService,
+  PistonUnavailableError,
+  UnsupportedLanguageError,
+} from '../services/piston.service.js';
 import { logger } from '../utils/logger.js';
+import type { ProblemExample } from '../types/index.js';
 
-// Maps Monaco/frontend language IDs to Piston runtime names + versions
-const LANGUAGE_MAP: Record<string, { language: string; version: string }> = {
-  javascript: { language: 'javascript', version: '18.15.0' },
-  typescript: { language: 'typescript', version: '5.0.3' },
-  python:     { language: 'python',     version: '3.10.0' },
-  java:       { language: 'java',       version: '15.0.2' },
-  cpp:        { language: 'c++',        version: '10.2.0' },
-  c:          { language: 'c',          version: '10.2.0' },
-  csharp:     { language: 'csharp',     version: '6.12.0' },
-  go:         { language: 'go',         version: '1.16.2' },
-  rust:       { language: 'rust',       version: '1.50.0' },
-  kotlin:     { language: 'kotlin',     version: '1.4.31-eap-56' },
-  swift:      { language: 'swift',      version: '5.3.3' },
-  ruby:       { language: 'ruby',       version: '3.0.1' },
-};
-
-const PISTON_URL = 'https://emkc.org/api/v2/piston/execute';
+/**
+ * GET /api/run/runtimes
+ * Reports local Docker Piston reachability and installed language runtimes.
+ */
+export async function getRuntimes(_req: Request, res: Response): Promise<void> {
+  try {
+    const runtimes = await pistonService.getRuntimes();
+    res.json({
+      success: true,
+      available: true,
+      runtimes,
+    });
+  } catch (error) {
+    logger.warn('Piston runtimes check unavailable', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.status(503).json({
+      success: false,
+      available: false,
+      runtimes: [],
+      error: error instanceof Error ? error.message : 'Piston service unavailable',
+    });
+  }
+}
 
 /**
  * POST /api/run
- * Proxies code execution to the Piston API (no auth required).
+ * Compiles and executes code via local Docker Piston (ephemeral — not stored as a submission).
  */
 export async function runCode(req: Request, res: Response): Promise<void> {
-  const { code, language, stdin } = req.body as {
+  const { code, language, stdin, problemId, forceRaw, examples, codeSnippets } = req.body as {
     code: string;
     language: string;
     stdin?: string;
+    problemId?: string;
+    forceRaw?: boolean;
+    examples?: ProblemExample[];
+    codeSnippets?: Record<string, string>;
   };
 
-  if (!code || !language) {
-    res.status(400).json({ error: 'code and language are required' });
-    return;
-  }
-
-  const runtime = LANGUAGE_MAP[language];
-  if (!runtime) {
-    res.status(400).json({ error: `Unsupported language: ${language}` });
-    return;
-  }
-
   try {
-    logger.info('Running code via Piston', { language, runtime: runtime.language });
-
-    const pistonRes = await fetch(PISTON_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language: runtime.language,
-        version: runtime.version,
-        files: [{ content: code }],
-        stdin: stdin || '',
-        run_timeout: 10000,
-      }),
+    logger.info('Running code via local Piston', {
+      language,
+      problemId: problemId || null,
+      forceRaw: Boolean(forceRaw),
     });
 
-    if (!pistonRes.ok) {
-      const errorText = await pistonRes.text();
-      logger.error('Piston API error', { status: pistonRes.status, body: errorText });
-      res.status(502).json({ error: 'Code execution service unavailable' });
+    const result = await executionService.run({
+      code,
+      language,
+      stdin,
+      problemId,
+      forceRaw,
+      examples,
+      codeSnippets,
+    });
+
+    res.json(result);
+  } catch (error) {
+    if (error instanceof UnsupportedLanguageError) {
+      res.status(400).json({ error: error.message });
       return;
     }
-
-    const result = (await pistonRes.json()) as any;
-
-    res.json({
-      stdout: result.run?.stdout || '',
-      stderr: result.run?.stderr || '',
-      exitCode: result.run?.code ?? -1,
-      language: runtime.language,
-    });
-  } catch (error) {
+    if (error instanceof PistonUnavailableError) {
+      res.status(503).json({ error: error.message });
+      return;
+    }
     logger.error('Run code error', { error });
     res.status(500).json({ error: 'Failed to execute code' });
   }

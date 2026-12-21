@@ -1,12 +1,24 @@
 import { Request, Response } from 'express';
 import { memoryService } from '../services/memory.service.js';
+import { authService, parseCookie, SESSION_COOKIE_NAME } from '../services/auth.service.js';
 import { prisma } from '../config/database.js';
 import { logger } from '../utils/logger.js';
 import type { UpdateProfileRequest, CreateMemoryRequest } from '../types/index.js';
 
 let DEV_USER_ID: string | null = null;
 
-async function getDevUser() {
+export async function getDevUser(req?: Request) {
+  if (req) {
+    const token = parseCookie(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (token) {
+      const authUser = await authService.getUserByToken(token);
+      if (authUser) {
+        const dbUser = await prisma.user.findUnique({ where: { id: authUser.id } });
+        if (dbUser) return dbUser;
+      }
+    }
+  }
+
   if (DEV_USER_ID) {
     const user = await prisma.user.findUnique({ where: { id: DEV_USER_ID } });
     if (user) return user;
@@ -34,9 +46,9 @@ export class UserController {
    * GET /api/user/profile
    * Return the active learner profile, long-term memories, and user details.
    */
-  async getProfile(_req: Request, res: Response): Promise<void> {
+  async getProfile(req: Request, res: Response): Promise<void> {
     try {
-      const user = await getDevUser();
+      const user = await getDevUser(req);
       const profile = await memoryService.getUserProfile(user.id);
       const memories = await memoryService.getUserMemories(user.id, 50);
 
@@ -64,7 +76,7 @@ export class UserController {
    */
   async updateProfile(req: Request, res: Response): Promise<void> {
     try {
-      const user = await getDevUser();
+      const user = await getDevUser(req);
       const body = req.body as UpdateProfileRequest;
 
       const updated = await memoryService.updateUserProfile(user.id, body);
@@ -85,7 +97,7 @@ export class UserController {
    */
   async addMemory(req: Request, res: Response): Promise<void> {
     try {
-      const user = await getDevUser();
+      const user = await getDevUser(req);
       const body = req.body as CreateMemoryRequest;
 
       if (!body.content || !body.content.trim()) {
@@ -115,7 +127,7 @@ export class UserController {
    */
   async deleteMemory(req: Request, res: Response): Promise<void> {
     try {
-      const user = await getDevUser();
+      const user = await getDevUser(req);
       const memoryId = req.params.id as string;
 
       const deleted = await memoryService.deleteUserMemory(memoryId, user.id);
@@ -134,9 +146,9 @@ export class UserController {
    * DELETE /api/user/memories
    * Clear all memories for the user.
    */
-  async clearMemories(_req: Request, res: Response): Promise<void> {
+  async clearMemories(req: Request, res: Response): Promise<void> {
     try {
-      const user = await getDevUser();
+      const user = await getDevUser(req);
       const count = await memoryService.clearUserMemories(user.id);
 
       res.json({

@@ -21,6 +21,7 @@ import { TopicSection } from './TopicSection';
 import { DSAProgressPanel } from './DSAProgressPanel';
 import { SHEET_TOPICS, getTopicForProblem } from '@/lib/sheetData';
 import { COMPANIES } from '@/lib/companyData';
+import { AuthNavButton } from '@/components/layout/AuthNavButton';
 
 type FilterTab = 'all' | 'revision';
 type DiffFilter = 'all' | 'easy' | 'medium' | 'hard';
@@ -165,6 +166,7 @@ export function DSASheetPage() {
             <Sparkles className="w-3 h-3 text-brand-600" />
             {stats.solved} Solved
           </div>
+          <AuthNavButton />
         </div>
       </nav>
 
