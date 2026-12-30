@@ -25,6 +25,9 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.string().default('60000').transform(Number),
   RATE_LIMIT_MAX_REQUESTS: z.string().default('30').transform(Number),
 
+  // Demo login button — enabled by default in development/test, disabled in production
+  ENABLE_DEMO_LOGIN: z.enum(['true', 'false']).optional(),
+
   // Self-hosted Docker Piston API
   PISTON_URL: z.string().default('http://localhost:2000'),
   PISTON_TIMEOUT_MS: z.string().default('20000').transform(Number),

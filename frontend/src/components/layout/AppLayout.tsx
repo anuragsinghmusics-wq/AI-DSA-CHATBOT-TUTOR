@@ -7,7 +7,7 @@ import { ProblemView } from '@/components/problem/ProblemView';
 import { CodeEditor, getStarterCode } from '@/components/problem/CodeEditor';
 import { LearnerProfileModal } from '@/components/profile/LearnerProfileModal';
 import { AuthNavButton } from '@/components/layout/AuthNavButton';
-import { getProblems, getProblemById, getUserProfile } from '@/lib/api';
+import { getProblems, getProblemById, getUserProfile, ApiError } from '@/lib/api';
 import type { ProblemContext, ProblemListItem, UserProfile, UserMemory, Submission } from '@/types';
 import {
   Code2,
@@ -64,7 +64,9 @@ export function AppLayout() {
           setUserMemories(data.memories);
         }
       } catch (err) {
-        console.warn('Could not load learner profile:', err);
+        if (!(err instanceof ApiError && err.status === 401)) {
+          console.warn('Could not load learner profile:', err);
+        }
       }
     }
     loadLearnerProfile();

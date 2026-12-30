@@ -2,30 +2,9 @@ import { chatRepository } from '../repositories/chat.repository.js';
 import { memoryService } from './memory.service.js';
 import { runTutorPipeline } from '../ai/graph/workflow.js';
 import { logger } from '../utils/logger.js';
-import type { ChatRequest, ProblemContext, ChatMessageData } from '../types/index.js';
-
+import { createError } from '../middleware/errorHandler.js';
+import type { ChatRequest, ChatMessageData } from '../types/index.js';
 import { prisma } from '../config/database.js';
-
-/**
- * In-memory cache for the dev user ID.
- * This is re-fetched on each server start but cached across requests.
- * TODO: Replace with real auth middleware before production deployment.
- */
-let DEV_USER_ID: string | null = null;
-
-async function getDevUserId(): Promise<string> {
-  if (DEV_USER_ID) return DEV_USER_ID;
-
-  const user = await prisma.user.findFirst({ where: { email: 'dev@deebug.io' } });
-  if (!user) {
-    throw new Error(
-      'Dev user "dev@deebug.io" not found in the database. ' +
-      'Please run: npm run db:seed'
-    );
-  }
-  DEV_USER_ID = user.id;
-  return DEV_USER_ID!;
-}
 
 /**
  * Safely decode a JSON-encoded token.
@@ -34,24 +13,25 @@ async function getDevUserId(): Promise<string> {
 function decodeToken(jsonToken: string): string {
   try {
     const decoded = JSON.parse(jsonToken);
-    // Ensure we return a string, not an object
     return typeof decoded === 'string' ? decoded : String(decoded);
   } catch {
-    // If JSON parsing fails, the token was not JSON-encoded, return as-is
     return jsonToken;
   }
 }
 
 /**
- * Chat service — orchestrates the AI pipeline and persists messages.
- * This is the main business logic layer.
+ * Chat service — orchestrates the AI pipeline and persists messages strictly
+ * scoped to the authenticated user.
  */
 export class ChatService {
   /**
    * Process a chat message through the AI pipeline.
    * Returns an async generator that yields SSE tokens for streaming.
    */
-  async *processMessage(request: ChatRequest): AsyncGenerator<{
+  async *processMessage(
+    request: ChatRequest,
+    userId: string
+  ): AsyncGenerator<{
     type: 'token' | 'done' | 'error' | 'metadata';
     data: string;
     messageId?: string;
@@ -59,12 +39,18 @@ export class ChatService {
     const { problemId, message, userCode, language, problemContext, sessionId: existingSessionId } = request;
 
     try {
-      // Get (or cache) the dev user ID
-      const userId = await getDevUserId();
-
-      // 1. Find or create session
-      const sessionId = existingSessionId ||
-        await chatRepository.findOrCreateSession(userId, problemId);
+      // 1. Verify ownership if resuming an existing session, otherwise create a new one for this user
+      let sessionId: string;
+      if (existingSessionId) {
+        const owned = await chatRepository.findSessionByIdAndUser(existingSessionId, userId);
+        if (!owned) {
+          yield { type: 'error', data: 'Chat session not found' };
+          return;
+        }
+        sessionId = owned.id;
+      } else {
+        sessionId = await chatRepository.findOrCreateSession(userId, problemId);
+      }
 
       // Emit session metadata immediately so the frontend can track the session
       yield { type: 'metadata', data: JSON.stringify({ sessionId }) };
@@ -84,11 +70,10 @@ export class ChatService {
         createdAt: msg.createdAt,
       }));
 
-      // 4. Load User Profile & Long-Term Memories for personalizing the tutor
+      // 4. Load the signed-in user's profile & long-term memories
       const userProfile = await memoryService.getUserProfile(userId);
 
-      // Fast immediate student name detection from user's message
-      // e.g. "my name is Harsh", "i am Harsh", "i'm Harsh", "call me Harsh", "myself Harsh"
+      // Fast immediate student name detection scoped strictly to this authenticated user
       const nameIntroMatch = message.match(/(?:my name is|i am|i'm|call me|myself)\s+([a-zA-Z]{2,20})/i);
       if (nameIntroMatch && nameIntroMatch[1]) {
         const candidate = nameIntroMatch[1].trim();
@@ -106,7 +91,7 @@ export class ChatService {
               content: `Student's name is ${capitalized}`,
               sourceProblem: problemContext.title,
             });
-            logger.info('👤 Immediate user name detected and saved to LTM', { userId, name: capitalized });
+            logger.info('Immediate user name detected and saved to LTM', { userId, name: capitalized });
           } catch (err) {
             logger.warn('Could not auto-save user name to database', { error: err });
           }
@@ -117,9 +102,9 @@ export class ChatService {
 
       // 5. Run the LangGraph AI pipeline
       logger.info('Running AI pipeline with LTM', {
+        userId,
         sessionId,
         problemTitle: problemContext.title,
-        userMessage: message.substring(0, 100),
         skillLevel: userProfile.skillLevel,
         memoriesCount: userMemories.length,
       });
@@ -140,19 +125,13 @@ export class ChatService {
 
       for await (const event of pipeline) {
         if (event.type === 'token') {
-          // ✅ FIXED: event.data is JSON.stringify(char), decode it properly
-          // before accumulating into fullResponse, otherwise DB gets '"a""b""c"' instead of 'abc'
           const decodedChar = decodeToken(event.data);
           fullResponse += decodedChar;
-
-          // Forward the raw JSON-encoded token to the SSE stream (frontend parses it)
           yield { type: 'token', data: event.data };
         } else if (event.type === 'intent') {
           intent = event.data;
-          logger.debug('Intent classified', { intent });
         } else if (event.type === 'safety') {
           wasSafe = event.data === 'safe';
-          logger.debug('Safety result', { wasSafe });
         } else if (event.type === 'error') {
           logger.error('Pipeline error', { error: event.data });
           yield { type: 'error', data: event.data };
@@ -160,7 +139,6 @@ export class ChatService {
         }
       }
 
-      // Validate that we received a response
       if (!fullResponse) {
         throw new Error('AI pipeline returned empty response');
       }
@@ -180,8 +158,7 @@ export class ChatService {
         messageId: savedMessage.id,
       };
 
-      // 8. Fire-and-forget background reflection for Long-Term Memory
-      // Analyzes student interactions to discover persistent habits/insights
+      // 8. Fire-and-forget background reflection scoped strictly to this authenticated user
       memoryService
         .reflectAndStoreMemory(
           userId,
@@ -204,6 +181,7 @@ export class ChatService {
         });
 
       logger.info('Chat response completed', {
+        userId,
         sessionId,
         intent,
         wasSafe,
@@ -216,24 +194,35 @@ export class ChatService {
       });
       yield {
         type: 'error',
-        data: error instanceof Error ? error.message : 'An unexpected error occurred',
+        data: 'An unexpected error occurred',
       };
     }
   }
 
-  /** Get chat history for a session. */
-  async getHistory(sessionId: string) {
-    return chatRepository.getHistory(sessionId);
+  /** Get chat history for a session owned by userId. */
+  async getHistory(sessionId: string, userId: string) {
+    const messages = await chatRepository.getHistoryForUser(sessionId, userId);
+    if (!messages) {
+      throw createError('Chat session not found', 404);
+    }
+    return messages;
   }
 
-  /** Delete a chat session and all its messages. */
-  async deleteHistory(sessionId: string) {
-    return chatRepository.deleteSession(sessionId);
+  /** Delete a chat session owned by userId (and all its messages). */
+  async deleteHistory(sessionId: string, userId: string) {
+    const deleted = await chatRepository.deleteSessionForUser(sessionId, userId);
+    if (!deleted) {
+      throw createError('Chat session not found', 404);
+    }
   }
 
-  /** Submit feedback for a message. */
-  async submitFeedback(messageId: string, rating: number, comment?: string) {
-    return chatRepository.saveFeedback(messageId, rating, comment);
+  /** Submit feedback for a message owned by userId. */
+  async submitFeedback(messageId: string, userId: string, rating: number, comment?: string) {
+    const feedback = await chatRepository.saveFeedbackForUser(messageId, userId, rating, comment);
+    if (!feedback) {
+      throw createError('Message not found', 404);
+    }
+    return feedback;
   }
 }
 

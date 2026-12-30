@@ -21,6 +21,7 @@ import { NotepadView } from './NotepadView';
 import { SubmissionsView } from './SubmissionsView';
 import { problemHasNote } from '@/hooks/useNotepad';
 import { COMPANY_MAP } from '@/lib/companyData';
+import { sanitizeHtml } from '@/lib/sanitize';
 
 interface ProblemViewProps {
   problem: ProblemContext;
@@ -280,7 +281,7 @@ export function ProblemView({
                   prose-strong:text-gray-900 prose-strong:font-semibold
                   prose-ul:ml-4 prose-li:text-gray-700
                   prose-h1:text-base prose-h2:text-sm prose-h3:text-sm prose-headings:text-gray-900 prose-headings:font-bold"
-                dangerouslySetInnerHTML={{ __html: problem.description }}
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(problem.description) }}
               />
             </div>
           )}

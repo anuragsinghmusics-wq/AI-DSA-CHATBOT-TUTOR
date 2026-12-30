@@ -1,20 +1,20 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { executionService } from '../services/execution.service.js';
 import { submissionRepository } from '../repositories/submission.repository.js';
 import {
   PistonUnavailableError,
   UnsupportedLanguageError,
 } from '../services/piston.service.js';
-import { getDevUser } from './user.controller.js';
+import type { AuthenticatedRequest } from '../middleware/requireAuth.js';
 import { logger } from '../utils/logger.js';
 import type { ProblemExample } from '../types/index.js';
 
 export class SubmissionController {
   /**
    * POST /api/submissions
-   * Compiles, runs against all available test cases, and persists submission record.
+   * Compiles, runs against all available test cases, and persists submission for the signed-in user.
    */
-  async create(req: Request, res: Response): Promise<void> {
+  async create(req: AuthenticatedRequest, res: Response): Promise<void> {
     const body = req.body as {
       problemId: string;
       problemTitle?: string;
@@ -28,7 +28,7 @@ export class SubmissionController {
     };
 
     try {
-      const user = await getDevUser(req);
+      const user = req.user!;
       logger.info('Submitting code via local Piston', {
         userId: user.id,
         problemId: body.problemId,
@@ -50,10 +50,7 @@ export class SubmissionController {
 
       res.status(201).json({
         success: true,
-        data: {
-          submission,
-          execution,
-        },
+        data: { submission, execution },
       });
     } catch (error) {
       if (error instanceof UnsupportedLanguageError) {
@@ -72,9 +69,9 @@ export class SubmissionController {
   /**
    * GET /api/submissions?problemId=...&limit=...
    */
-  async list(req: Request, res: Response): Promise<void> {
+  async list(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const user = await getDevUser(req);
+      const user = req.user!;
       const problemId = typeof req.query.problemId === 'string' ? req.query.problemId.trim() : '';
       const rawLimit = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 30;
       const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 30;
@@ -83,10 +80,7 @@ export class SubmissionController {
         ? await submissionRepository.findByUserAndProblem(user.id, problemId, limit)
         : await submissionRepository.findRecentByUser(user.id, limit);
 
-      res.json({
-        success: true,
-        data: submissions,
-      });
+      res.json({ success: true, data: submissions });
     } catch (error) {
       logger.error('Failed to list submissions', { error });
       res.status(500).json({ success: false, error: 'Failed to fetch submissions' });
@@ -96,14 +90,11 @@ export class SubmissionController {
   /**
    * GET /api/submissions/stats
    */
-  async stats(req: Request, res: Response): Promise<void> {
+  async stats(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const user = await getDevUser(req);
+      const user = req.user!;
       const stats = await submissionRepository.getStats(user.id);
-      res.json({
-        success: true,
-        data: stats,
-      });
+      res.json({ success: true, data: stats });
     } catch (error) {
       logger.error('Failed to fetch submission stats', { error });
       res.status(500).json({ success: false, error: 'Failed to fetch submission stats' });
@@ -113,9 +104,9 @@ export class SubmissionController {
   /**
    * GET /api/submissions/:id
    */
-  async getById(req: Request, res: Response): Promise<void> {
+  async getById(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const user = await getDevUser(req);
+      const user = req.user!;
       const id = req.params.id as string;
       const submission = await submissionRepository.findById(id, user.id);
 
@@ -124,10 +115,7 @@ export class SubmissionController {
         return;
       }
 
-      res.json({
-        success: true,
-        data: submission,
-      });
+      res.json({ success: true, data: submission });
     } catch (error) {
       logger.error('Failed to get submission', { error });
       res.status(500).json({ success: false, error: 'Failed to fetch submission' });

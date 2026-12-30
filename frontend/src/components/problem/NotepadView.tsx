@@ -23,6 +23,7 @@ import {
   AlignLeft,
 } from 'lucide-react';
 import { useNotepad, type NoteSection } from '@/hooks/useNotepad';
+import { sanitizeHtml } from '@/lib/sanitize';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -240,8 +241,9 @@ export function NotepadView({ problemId, problemTitle }: NotepadViewProps) {
   const [relativeTime, setRelativeTime] = React.useState('');
 
   useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== content) {
-      editorRef.current.innerHTML = content;
+    const safeContent = sanitizeHtml(content);
+    if (editorRef.current && editorRef.current.innerHTML !== safeContent) {
+      editorRef.current.innerHTML = safeContent;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [problemId]);

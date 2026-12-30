@@ -80,6 +80,11 @@ function toSafeUser(user: any): SafeUser {
 
 export class AuthService {
   private async createSession(userId: string, rememberMe = true) {
+    // Opportunistically purge expired sessions
+    await prisma.authSession.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    }).catch(() => {});
+
     const rawToken = crypto.randomBytes(32).toString('base64url');
     const tokenHash = hashToken(rawToken);
     const ttlMs = rememberMe ? LONG_SESSION_MS : SHORT_SESSION_MS;

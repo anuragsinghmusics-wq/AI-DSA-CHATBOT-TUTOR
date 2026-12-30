@@ -85,6 +85,17 @@ export class AuthController {
   }
 
   async demoLogin(req: Request, res: Response): Promise<void> {
+    const demoEnabled =
+      process.env.ENABLE_DEMO_LOGIN === 'true' ||
+      (process.env.ENABLE_DEMO_LOGIN !== 'false' && process.env.NODE_ENV !== 'production');
+    if (!demoEnabled) {
+      res.status(403).json({
+        success: false,
+        error: 'Demo sign-in is disabled in production.',
+      });
+      return;
+    }
+
     try {
       const { rememberMe } = (req.body || {}) as { rememberMe?: boolean };
       const { user, session } = await authService.demoLogin(rememberMe ?? true);

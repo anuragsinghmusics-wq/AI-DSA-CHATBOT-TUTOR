@@ -15,16 +15,20 @@ import type {
   AuthUser,
 } from '@/types';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://deebug-chatbot.embarko.app/api';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 
-/**
- * API client for communicating with the Deebug Chatbot backend.
- */
+export class ApiError extends Error {
+  public readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
 
 /**
  * Send a chat message and receive a streaming SSE response.
- * Accepts an AbortSignal so the caller can cancel the in-flight request
- * when the user navigates away or clears the chat.
+ * Includes session cookie so chats and memory stay strictly scoped to the signed-in user.
  */
 export async function sendChatMessage(
   problemId: string | undefined,
@@ -37,12 +41,13 @@ export async function sendChatMessage(
   onDone: (data: { messageId: string; intent: string; wasSafe: boolean }) => void = () => {},
   onError: (error: string) => void = () => {},
   onMetadata: (data: { sessionId: string }) => void = () => {},
-  signal?: AbortSignal  // ✅ FIX: Accept AbortSignal to properly cancel SSE connections
+  signal?: AbortSignal
 ): Promise<void> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
       },
@@ -54,11 +59,11 @@ export async function sendChatMessage(
         problemContext,
         sessionId,
       }),
-      signal, // ✅ Pass signal to fetch so the connection is cancelled server-side too
+      signal,
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      return; // Silently ignore aborts — they are intentional
+      return;
     }
     onError(err instanceof Error ? err.message : 'Request failed');
     return;
@@ -66,6 +71,10 @@ export async function sendChatMessage(
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({ error: 'Request failed' }));
+    if (response.status === 401) {
+      onError('Please sign in to chat with your AI tutor.');
+      return;
+    }
     onError(errorData.error || `HTTP ${response.status}`);
     return;
   }
@@ -81,7 +90,6 @@ export async function sendChatMessage(
 
   try {
     while (true) {
-      // If aborted, stop reading
       if (signal?.aborted) break;
 
       const { done, value } = await reader.read();
@@ -89,9 +97,8 @@ export async function sendChatMessage(
 
       buffer += decoder.decode(value, { stream: true });
 
-      // Parse SSE events from buffer
       const lines = buffer.split('\n');
-      buffer = lines.pop() || ''; // Keep incomplete line in buffer
+      buffer = lines.pop() || '';
 
       let eventType = '';
       for (const line of lines) {
@@ -134,7 +141,7 @@ export async function sendChatMessage(
     }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      return; // Intentional abort — don't report as error
+      return;
     }
     onError(err instanceof Error ? err.message : 'Stream read error');
   } finally {
@@ -142,61 +149,47 @@ export async function sendChatMessage(
   }
 }
 
-/**
- * Get chat history for a session.
- */
 export async function getChatHistory(sessionId: string): Promise<Message[]> {
-  const res = await fetch(`${API_BASE}/chat/history/${sessionId}`);
-  if (!res.ok) throw new Error('Failed to fetch chat history');
+  const res = await fetch(`${API_BASE}/chat/history/${sessionId}`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new ApiError('Failed to fetch chat history', res.status);
   const data = await res.json();
   return data.data.messages;
 }
 
-/**
- * Delete chat history for a session.
- */
 export async function deleteChatHistory(sessionId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/chat/history/${sessionId}`, {
     method: 'DELETE',
+    credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to delete chat history');
+  if (!res.ok) throw new ApiError('Failed to delete chat history', res.status);
 }
 
-/**
- * Submit feedback for a message.
- */
 export async function submitFeedback(feedback: FeedbackRequest): Promise<void> {
   const res = await fetch(`${API_BASE}/chat/feedback`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(feedback),
   });
-  if (!res.ok) throw new Error('Failed to submit feedback');
+  if (!res.ok) throw new ApiError('Failed to submit feedback', res.status);
 }
 
-/**
- * Get all problems.
- */
 export async function getProblems(): Promise<ProblemListItem[]> {
   const res = await fetch(`${API_BASE}/problems`);
-  if (!res.ok) throw new Error('Failed to fetch problems');
+  if (!res.ok) throw new ApiError('Failed to fetch problems', res.status);
   const data = await res.json();
   return data.data;
 }
 
-/**
- * Get a single problem by ID.
- */
 export async function getProblemById(id: string): Promise<ProblemContext> {
   const res = await fetch(`${API_BASE}/problems/${id}`);
-  if (!res.ok) throw new Error('Failed to fetch problem');
+  if (!res.ok) throw new ApiError('Failed to fetch problem', res.status);
   const data = await res.json();
   return data.data.context || data.data;
 }
 
-/**
- * Check installed runtimes in the local Docker Piston execution engine.
- */
 export async function getRuntimes(): Promise<{
   available: boolean;
   runtimes: RuntimeInfo[];
@@ -225,9 +218,6 @@ export async function getRuntimes(): Promise<{
   }
 }
 
-/**
- * Compile and run code via the local Docker Piston execution engine (ephemeral).
- */
 export async function runCode(params: {
   code: string;
   language: string;
@@ -239,19 +229,20 @@ export async function runCode(params: {
 }): Promise<ExecutionResponse> {
   const res = await fetch(`${API_BASE}/run`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Run failed' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(
+      res.status === 401 ? 'Please sign in to run code.' : (err.error || `HTTP ${res.status}`),
+      res.status
+    );
   }
   return res.json();
 }
 
-/**
- * Compile, execute against test cases, and persist submission in SQLite.
- */
 export async function submitCode(params: {
   problemId: string;
   problemTitle?: string;
@@ -271,14 +262,14 @@ export async function submitCode(params: {
   });
   const json = await res.json().catch(() => ({ error: 'Submission failed' }));
   if (!res.ok) {
-    throw new Error(json.error || `HTTP ${res.status}`);
+    throw new ApiError(
+      res.status === 401 ? 'Please sign in to submit code.' : (json.error || `HTTP ${res.status}`),
+      res.status
+    );
   }
   return json.data;
 }
 
-/**
- * Fetch saved submissions (optionally filtered by problemId).
- */
 export async function getSubmissions(problemId?: string, limit = 30): Promise<Submission[]> {
   const qs = new URLSearchParams();
   if (problemId) qs.set('problemId', problemId);
@@ -286,62 +277,60 @@ export async function getSubmissions(problemId?: string, limit = 30): Promise<Su
   const res = await fetch(`${API_BASE}/submissions?${qs.toString()}`, {
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to fetch submissions');
+  if (!res.ok) {
+    throw new ApiError(
+      res.status === 401 ? 'Sign in to view your submissions.' : 'Failed to fetch submissions',
+      res.status
+    );
+  }
   const json = await res.json();
   return json.data || [];
 }
 
-/**
- * Fetch aggregate submission stats.
- */
 export async function getSubmissionStats(): Promise<SubmissionStats> {
   const res = await fetch(`${API_BASE}/submissions/stats`, {
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to fetch submission stats');
+  if (!res.ok) throw new ApiError('Failed to fetch submission stats', res.status);
   const json = await res.json();
   return json.data;
 }
 
-/**
- * Fetch a single submission by ID.
- */
 export async function getSubmissionById(id: string): Promise<Submission> {
-  const res = await fetch(`${API_BASE}/submissions/${id}`);
-  if (!res.ok) throw new Error('Failed to fetch submission');
+  const res = await fetch(`${API_BASE}/submissions/${id}`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new ApiError('Failed to fetch submission', res.status);
   const json = await res.json();
   return json.data;
 }
 
-/**
- * Get the current learner profile and long-term memories.
- */
 export async function getUserProfile(): Promise<LearnerProfileData> {
   const res = await fetch(`${API_BASE}/user/profile`, {
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to fetch user profile');
+  if (!res.ok) {
+    throw new ApiError(
+      res.status === 401 ? 'Sign in to manage your profile and AI memories.' : 'Failed to fetch user profile',
+      res.status
+    );
+  }
   const json = await res.json();
   return json.data;
 }
 
-/**
- * Update learner preferences (skill level, language, goals).
- */
 export async function updateUserProfile(data: Partial<UserProfile>): Promise<UserProfile> {
   const res = await fetch(`${API_BASE}/user/profile`, {
     method: 'PUT',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error('Failed to update user profile');
+  if (!res.ok) throw new ApiError('Failed to update user profile', res.status);
   const json = await res.json();
   return json.data;
 }
 
-/**
- * Manually add a learning note / memory for the AI.
- */
 export async function addUserMemory(data: {
   category: MemoryCategory;
   content: string;
@@ -349,33 +338,29 @@ export async function addUserMemory(data: {
 }): Promise<UserMemory> {
   const res = await fetch(`${API_BASE}/user/memories`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error('Failed to add memory');
+  if (!res.ok) throw new ApiError('Failed to add memory', res.status);
   const json = await res.json();
   return json.data;
 }
 
-/**
- * Delete a specific memory by ID.
- */
 export async function deleteUserMemory(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/user/memories/${id}`, {
     method: 'DELETE',
+    credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to delete memory');
+  if (!res.ok) throw new ApiError('Failed to delete memory', res.status);
 }
 
-/**
- * Clear all memories.
- */
 export async function clearUserMemories(): Promise<void> {
   const res = await fetch(`${API_BASE}/user/memories`, {
     method: 'DELETE',
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to clear memories');
+  if (!res.ok) throw new ApiError('Failed to clear memories', res.status);
 }
 
 // ---------- Authentication ----------
@@ -405,7 +390,7 @@ export async function loginUser(params: {
     body: JSON.stringify(params),
   });
   const json = await res.json().catch(() => ({ error: 'Sign in failed' }));
-  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(json.error || `HTTP ${res.status}`, res.status);
   return json.data.user;
 }
 
@@ -423,7 +408,7 @@ export async function registerUser(params: {
     body: JSON.stringify(params),
   });
   const json = await res.json().catch(() => ({ error: 'Registration failed' }));
-  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(json.error || `HTTP ${res.status}`, res.status);
   return json.data.user;
 }
 
@@ -435,7 +420,7 @@ export async function demoLoginUser(rememberMe = true): Promise<AuthUser> {
     body: JSON.stringify({ rememberMe }),
   });
   const json = await res.json().catch(() => ({ error: 'Demo sign in failed' }));
-  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(json.error || `HTTP ${res.status}`, res.status);
   return json.data.user;
 }
 
@@ -445,4 +430,3 @@ export async function logoutUser(): Promise<void> {
     credentials: 'include',
   }).catch(() => {});
 }
-

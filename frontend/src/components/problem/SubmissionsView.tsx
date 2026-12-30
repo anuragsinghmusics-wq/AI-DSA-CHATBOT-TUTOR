@@ -13,7 +13,8 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { getSubmissions } from '@/lib/api';
+import Link from 'next/link';
+import { getSubmissions, ApiError } from '@/lib/api';
 import type { ExecutionStatus, Submission } from '@/types';
 
 interface SubmissionsViewProps {
@@ -89,6 +90,7 @@ export function SubmissionsView({
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [requiresAuth, setRequiresAuth] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -96,6 +98,7 @@ export function SubmissionsView({
     async function load() {
       setIsLoading(true);
       setError(null);
+      setRequiresAuth(false);
       try {
         const list = await getSubmissions(problemId, 50);
         if (active) {
@@ -106,7 +109,11 @@ export function SubmissionsView({
         }
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : 'Failed to load submissions');
+          if (err instanceof ApiError && err.status === 401) {
+            setRequiresAuth(true);
+          } else {
+            setError(err instanceof Error ? err.message : 'Failed to load submissions');
+          }
         }
       } finally {
         if (active) setIsLoading(false);
@@ -124,6 +131,24 @@ export function SubmissionsView({
       <div className="h-full flex items-center justify-center text-gray-400 text-xs gap-2 py-12">
         <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
         Loading submissions…
+      </div>
+    );
+  }
+
+  if (requiresAuth) {
+    return (
+      <div className="flex flex-col items-center justify-center text-center py-14 px-6 gap-2.5">
+        <History className="w-8 h-8 opacity-40 text-brand-500" />
+        <p className="text-xs font-bold text-gray-800">Sign in to track submissions</p>
+        <p className="text-[11px] text-gray-500 max-w-[240px]">
+          Submissions are saved privately to your account.
+        </p>
+        <Link
+          href="/login"
+          className="mt-1 px-4 py-1.5 rounded-lg bg-gradient-to-r from-brand-500 to-brand-600 text-white text-xs font-bold shadow-sm shadow-brand-500/20 hover:from-brand-600 hover:to-brand-700 transition-all"
+        >
+          Sign In
+        </Link>
       </div>
     );
   }

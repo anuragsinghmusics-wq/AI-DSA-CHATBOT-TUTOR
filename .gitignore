@@ -15,6 +15,15 @@ out/
 .env.development
 .env.production
 .env.test
+frontend/.env.local
+
+# Local SQLite Databases (never commit user/chat records)
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
 
 # Logs
 *.log

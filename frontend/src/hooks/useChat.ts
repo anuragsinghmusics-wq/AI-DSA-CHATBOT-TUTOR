@@ -185,7 +185,9 @@ export function useChat(problemContext: ProblemContext | null, userCode: string,
               if (last && last.role === 'ASSISTANT' && last.isStreaming) {
                 updated[updated.length - 1] = {
                   ...last,
-                  content: '⚠️ Sorry, an error occurred. Please try again.',
+                  content: errorMsg.includes('sign in')
+                    ? `🔒 ${errorMsg}`
+                    : '⚠️ Sorry, an error occurred. Please try again.',
                   isStreaming: false,
                 };
               }

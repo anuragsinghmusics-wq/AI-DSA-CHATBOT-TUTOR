@@ -17,12 +17,14 @@ import {
   Award,
   Layers,
 } from 'lucide-react';
+import Link from 'next/link';
 import {
   getUserProfile,
   updateUserProfile,
   addUserMemory,
   deleteUserMemory,
   clearUserMemories,
+  ApiError,
 } from '@/lib/api';
 import type { UserProfile, UserMemory, MemoryCategory } from '@/types';
 
@@ -69,6 +71,7 @@ const CATEGORY_META: Record<
 export function LearnerProfileModal({ isOpen, onClose, onProfileUpdated }: LearnerProfileModalProps) {
   const [activeTab, setActiveTab] = useState<'profile' | 'memories'>('profile');
   const [isLoading, setIsLoading] = useState(true);
+  const [requiresAuth, setRequiresAuth] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
@@ -96,6 +99,7 @@ export function LearnerProfileModal({ isOpen, onClose, onProfileUpdated }: Learn
     let isMounted = true;
     async function loadData() {
       setIsLoading(true);
+      setRequiresAuth(false);
       try {
         const data = await getUserProfile();
         if (!isMounted) return;
@@ -112,7 +116,11 @@ export function LearnerProfileModal({ isOpen, onClose, onProfileUpdated }: Learn
         }
         setMemories(data.memories || []);
       } catch (err) {
-        console.error('Failed to load user profile & memory:', err);
+        if (isMounted && err instanceof ApiError && err.status === 401) {
+          setRequiresAuth(true);
+        } else {
+          console.error('Failed to load user profile & memory:', err);
+        }
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -284,6 +292,23 @@ export function LearnerProfileModal({ isOpen, onClose, onProfileUpdated }: Learn
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-gray-400">
               <Loader2 className="w-8 h-8 animate-spin text-brand-500" />
               <p className="text-xs">Loading learner profile & memories…</p>
+            </div>
+          ) : requiresAuth ? (
+            <div className="py-14 px-6 flex flex-col items-center justify-center text-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-orange-50 border border-orange-200 flex items-center justify-center">
+                <Brain className="w-6 h-6 text-brand-600" />
+              </div>
+              <h3 className="text-sm font-bold text-gray-900">Sign in to access your profile &amp; AI memory</h3>
+              <p className="text-xs text-gray-500 max-w-sm leading-relaxed">
+                Learner profiles, long-term memories, chats, and code submissions are now strictly isolated per signed-in account.
+              </p>
+              <Link
+                href="/login"
+                onClick={onClose}
+                className="mt-1 inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-500 to-brand-600 hover:from-brand-600 hover:to-brand-700 text-white text-xs font-bold shadow-sm shadow-brand-500/20 transition-all"
+              >
+                Sign In / Create Account
+              </Link>
             </div>
           ) : activeTab === 'profile' ? (
             /* Tab 1: Profile & Preferences */

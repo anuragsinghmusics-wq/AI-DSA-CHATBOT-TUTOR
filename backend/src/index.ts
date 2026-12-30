@@ -13,12 +13,42 @@ import userRoutes from './routes/user.routes.js';
 
 const app = express();
 
-// ---- Middleware ----
+// ---- Security Headers ----
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  next();
+});
+
+// ---- CORS Allowlist (never reflect arbitrary origins with credentials) ----
+const allowedOrigins = new Set(
+  env.CORS_ORIGIN.split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+if (env.NODE_ENV !== 'production') {
+  allowedOrigins.add('http://localhost:3000');
+  allowedOrigins.add('http://127.0.0.1:3000');
+}
+
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => {
+    // Allow non-browser / same-origin requests without an Origin header
+    if (!origin) return callback(null, true);
+    const normalized = origin.replace(/\/+$/, '');
+    if (allowedOrigins.has(normalized)) {
+      return callback(null, true);
+    }
+    logger.warn('Blocked CORS request from disallowed origin', { origin });
+    return callback(null, false);
+  },
   credentials: true,
 }));
-app.use(express.json({ limit: '10mb' }));
+
+app.use(express.json({ limit: '1mb' }));
 
 // ---- Home & Health Check ----
 app.get('/', (_req, res) => {

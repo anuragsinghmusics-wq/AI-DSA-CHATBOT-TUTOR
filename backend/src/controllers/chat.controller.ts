@@ -1,43 +1,41 @@
 import { Request, Response } from 'express';
 import { chatService } from '../services/chat.service.js';
 import { problemService } from '../services/problem.service.js';
-import { createError } from '../middleware/errorHandler.js';
 import { logger } from '../utils/logger.js';
+import type { AuthenticatedRequest } from '../middleware/requireAuth.js';
 import type { ChatRequest, FeedbackRequest } from '../types/index.js';
 
 /**
- * Chat controller — handles HTTP layer concerns:
- * request parsing, SSE streaming setup, and response formatting.
+ * Chat controller — handles HTTP layer concerns with strict authenticated user scoping.
  */
 export class ChatController {
   /**
    * POST /api/chat
-   * Streams AI response via Server-Sent Events.
+   * Streams AI response via Server-Sent Events (requires authentication).
    */
-  async chat(req: Request, res: Response): Promise<void> {
+  async chat(req: AuthenticatedRequest, res: Response): Promise<void> {
     const body = req.body as ChatRequest;
+    const userId = req.user!.id;
 
     // Set SSE headers
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
-    res.flushHeaders(); // Tell client we have successfully connected!
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
 
-    // Handle client disconnect
     let isClientConnected = true;
-    res.on('close', () => { // listen to res, not req
+    res.on('close', () => {
       isClientConnected = false;
       logger.debug('Client disconnected from SSE stream');
     });
 
     try {
-      const stream = chatService.processMessage(body);
+      const stream = chatService.processMessage(body, userId);
 
       for await (const event of stream) {
         if (!isClientConnected) break;
 
-        // Write SSE-formatted event
         res.write(`event: ${event.type}\n`);
         res.write(`data: ${event.data}\n\n`);
       }
@@ -56,51 +54,75 @@ export class ChatController {
 
   /**
    * GET /api/chat/history/:sessionId
+   * Returns chat history ONLY if owned by the authenticated user.
    */
-  async getHistory(req: Request, res: Response): Promise<void> {
-    const sessionId = req.params.sessionId as string;
+  async getHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const userId = req.user!.id;
+      const messages = await chatService.getHistory(sessionId, userId);
 
-    const messages = await chatService.getHistory(sessionId);
-
-    res.json({
-      success: true,
-      data: {
-        sessionId,
-        messages,
-      },
-    });
+      res.json({
+        success: true,
+        data: { sessionId, messages },
+      });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      res.status(status).json({
+        success: false,
+        error: status === 404 ? 'Chat session not found' : 'Failed to retrieve chat history',
+      });
+    }
   }
 
   /**
    * DELETE /api/chat/history/:sessionId
+   * Deletes chat history ONLY if owned by the authenticated user.
    */
-  async deleteHistory(req: Request, res: Response): Promise<void> {
-    const sessionId = req.params.sessionId as string;
+  async deleteHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const sessionId = req.params.sessionId as string;
+      const userId = req.user!.id;
+      await chatService.deleteHistory(sessionId, userId);
 
-    await chatService.deleteHistory(sessionId);
-
-    res.json({
-      success: true,
-      message: 'Chat history deleted',
-    });
+      res.json({
+        success: true,
+        message: 'Chat history deleted',
+      });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      res.status(status).json({
+        success: false,
+        error: status === 404 ? 'Chat session not found' : 'Failed to delete chat history',
+      });
+    }
   }
 
   /**
    * POST /api/chat/feedback
+   * Saves feedback ONLY for messages belonging to the authenticated user.
    */
-  async submitFeedback(req: Request, res: Response): Promise<void> {
-    const { messageId, rating, comment } = req.body as FeedbackRequest;
+  async submitFeedback(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { messageId, rating, comment } = req.body as FeedbackRequest;
+      const userId = req.user!.id;
+      const feedback = await chatService.submitFeedback(messageId, userId, rating, comment);
 
-    const feedback = await chatService.submitFeedback(messageId, rating, comment);
-
-    res.json({
-      success: true,
-      data: feedback,
-    });
+      res.json({
+        success: true,
+        data: feedback,
+      });
+    } catch (error: any) {
+      const status = error?.statusCode || 500;
+      res.status(status).json({
+        success: false,
+        error: status === 404 ? 'Message not found' : 'Failed to submit feedback',
+      });
+    }
   }
 
   /**
-   * GET /api/problems
+   * GET /api/problems (public read-only catalog)
    */
   async getProblems(_req: Request, res: Response): Promise<void> {
     const problems = await problemService.getAllProblems();
@@ -112,7 +134,7 @@ export class ChatController {
   }
 
   /**
-   * GET /api/problems/:id
+   * GET /api/problems/:id (public read-only problem detail)
    */
   async getProblem(req: Request, res: Response): Promise<void> {
     try {
@@ -132,6 +154,7 @@ export class ChatController {
         data: problem,
       });
     } catch (error) {
+      logger.error('Failed to retrieve problem', { error });
       res.status(500).json({
         success: false,
         error: 'Failed to retrieve problem',

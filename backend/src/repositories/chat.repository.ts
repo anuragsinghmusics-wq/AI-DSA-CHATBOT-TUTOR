@@ -35,16 +35,22 @@ export class ChatRepository {
   }
 
   /**
-   * Get a session by ID with messages.
+   * Verify a session exists and belongs to the given user.
    */
-  async getSessionWithMessages(sessionId: string) {
-    return prisma.chatSession.findUnique({
-      where: { id: sessionId },
-      include: {
-        messages: {
-          orderBy: { createdAt: 'asc' },
-        },
-        problem: true,
+  async findSessionByIdAndUser(sessionId: string, userId: string) {
+    return prisma.chatSession.findFirst({
+      where: { id: sessionId, userId },
+    });
+  }
+
+  /**
+   * Find a message along with its parent session owner for authorization checks.
+   */
+  async findMessageByIdAndUser(messageId: string, userId: string) {
+    return prisma.chatMessage.findFirst({
+      where: {
+        id: messageId,
+        session: { userId },
       },
     });
   }
@@ -83,9 +89,12 @@ export class ChatRepository {
   }
 
   /**
-   * Get chat history for a session.
+   * Get chat history for a session (caller must verify ownership or use getHistoryForUser).
    */
-  async getHistory(sessionId: string) {
+  async getHistoryForUser(sessionId: string, userId: string) {
+    const owned = await this.findSessionByIdAndUser(sessionId, userId);
+    if (!owned) return null;
+
     return prisma.chatMessage.findMany({
       where: { sessionId },
       orderBy: { createdAt: 'asc' },
@@ -105,18 +114,28 @@ export class ChatRepository {
   }
 
   /**
-   * Delete a chat session and all its messages.
+   * Delete a chat session owned by the given user (and cascade its messages).
+   * Returns true if a session was deleted, false if not found or owned by someone else.
    */
-  async deleteSession(sessionId: string) {
-    return prisma.chatSession.delete({
-      where: { id: sessionId },
+  async deleteSessionForUser(sessionId: string, userId: string): Promise<boolean> {
+    const result = await prisma.chatSession.deleteMany({
+      where: { id: sessionId, userId },
     });
+    return result.count > 0;
   }
 
   /**
-   * Save feedback for a message.
+   * Save feedback for a message owned by the given user.
    */
-  async saveFeedback(messageId: string, rating: number, comment?: string) {
+  async saveFeedbackForUser(
+    messageId: string,
+    userId: string,
+    rating: number,
+    comment?: string
+  ) {
+    const owned = await this.findMessageByIdAndUser(messageId, userId);
+    if (!owned) return null;
+
     return prisma.feedback.create({
       data: {
         messageId,
